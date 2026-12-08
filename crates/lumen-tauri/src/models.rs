@@ -13,6 +13,8 @@ pub struct Preferences {
     pub recursive: bool,
     pub force_upload: bool,
     pub pair_live_photos: bool,
+    pub pair_raw_jpeg: bool,
+    pub update_existing_photos_to_raw_jpeg: bool,
     pub skip_incomplete_live_photos: bool,
     pub update_existing_photos_to_live: bool,
     pub upload_threads: u32,
@@ -48,6 +50,7 @@ pub struct Preferences {
     pub locale: String,
     pub album_name: String,
     pub album_auto_mode: bool,
+    pub album_folder_level: u32,
 }
 
 fn default_locale() -> String { "en".to_string() }
@@ -161,6 +164,16 @@ pub struct PreflightWarning {
     pub message: String,
 }
 
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct UploadComponentStatus {
+    pub file_path: String,
+    pub file_name: String,
+    pub status: String,
+    pub bytes_uploaded: u64,
+    pub bytes_total: u64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ThreadStatus {
@@ -173,6 +186,8 @@ pub struct ThreadStatus {
     pub bytes_uploaded: u64,
     pub bytes_total: u64,
     pub attempt: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<UploadComponentStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

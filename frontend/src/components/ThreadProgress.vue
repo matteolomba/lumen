@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ThreadStatus } from '../utils/UploadManager'
+import type { ThreadStatus, UploadComponentStatus } from '../utils/UploadManager'
 import { formatThreadMessage } from '../utils/statusTranslation'
 
 const { t } = useI18n()
@@ -93,6 +93,33 @@ const fileSizeDisplay = computed(() => {
 })
 
 const statusMessage = computed(() => formatThreadMessage((props.thread.Message || '').replace(/^Error:\s*/, ''), t))
+
+function componentPercent(component: UploadComponentStatus): number {
+  if (component.Status === 'skipped' || component.Status === 'completed') {
+    return 100
+  }
+  if (!component.BytesTotal) {
+    return 0
+  }
+  return Math.round((component.BytesUploaded / component.BytesTotal) * 100)
+}
+
+function componentLabel(component: UploadComponentStatus): string {
+  switch (component.Status) {
+    case 'uploading':
+      return t('thread.backingUp')
+    case 'completed':
+      return t('thread.done')
+    case 'skipped':
+      return t('thread.skipped')
+    case 'hashing':
+      return t('thread.hashing')
+    case 'checking':
+      return t('thread.checking')
+    default:
+      return t('thread.pending')
+  }
+}
 </script>
 
 <template>
@@ -124,9 +151,41 @@ const statusMessage = computed(() => formatThreadMessage((props.thread.Message |
       </span>
     </div>
 
+    <div
+      v-if="thread.Components?.length"
+      class="flex flex-col gap-2 rounded-[16px] border border-[var(--md-sys-color-outline-variant)]/30 bg-[var(--md-sys-color-surface-container-high)]/60 p-3"
+    >
+      <div
+        v-for="component in thread.Components"
+        :key="component.FilePath"
+        class="flex flex-col gap-1"
+      >
+        <div class="flex items-center justify-between gap-2 m3-label-medium">
+          <span
+            class="truncate text-[var(--md-sys-color-on-surface)]"
+            :title="component.FilePath"
+          >
+            {{ component.FileName }}
+          </span>
+          <span class="shrink-0 text-[var(--md-sys-color-on-surface-variant)]">
+            {{ componentLabel(component) }}
+          </span>
+        </div>
+        <div class="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-highest)]">
+          <div
+            class="h-full rounded-full bg-[var(--md-sys-color-primary)] transition-[width] duration-200"
+            :style="{ width: `${componentPercent(component)}%` }"
+          />
+        </div>
+        <div class="flex items-center justify-between m3-body-medium text-[var(--md-sys-color-on-surface-variant)]">
+          <span>{{ formatBytes(component.BytesUploaded) }} / {{ formatBytes(component.BytesTotal) }}</span>
+          <span class="tabular-nums">{{ componentPercent(component) }}%</span>
+        </div>
+      </div>
+    </div>
     <!-- Mini Progress for thread -->
     <div
-      v-if="uploadPercent !== null"
+      v-else-if="uploadPercent !== null"
       class="flex flex-col gap-1 pt-0.5"
     >
       <div class="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-highest)]">

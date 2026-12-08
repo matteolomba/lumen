@@ -102,9 +102,21 @@ pub struct UploadArgs {
     #[arg(long)]
     pub album_auto: bool,
 
+    /// Folder level for AUTO album names (0 = the file's folder, 1 = parent, ...)
+    #[arg(long)]
+    pub album_folder_level: Option<usize>,
+
     /// Pair matching photos (.heic, .jpg) and videos (.mov) as Live Photos
     #[arg(short = 'p', long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
     pub pair_live_photos: Option<bool>,
+
+    /// Pair RAW and JPEG files that share a directory and filename stem
+    #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
+    pub pair_raw_jpeg: Option<bool>,
+
+    /// Attach RAW files to JPEGs that already exist in Google Photos
+    #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
+    pub update_existing_photos_to_raw_jpeg: Option<bool>,
 
     /// Skip incomplete Live Photos missing their photo or video component
     #[arg(long, default_missing_value = "true", num_args = 0..=1, require_equals = true)]
@@ -298,6 +310,7 @@ pub async fn handle_upload(
     // Live Photo classification
     let live_opts = LivePhotoClassificationOptions {
         enabled: effective_pair_live,
+        pair_raw_jpeg: true,
         skip_incomplete: effective_skip_incomplete,
         ignore_apple_metadata: args.ignore_apple_metadata,
         default_account: selected_account.clone(),
@@ -343,6 +356,10 @@ pub async fn handle_upload(
         force_upload: args.force_upload.unwrap_or(cfg.preferences.force_upload),
         delete_from_host: args.delete_from_host.unwrap_or(cfg.preferences.delete_from_host),
         pair_live_photos: effective_pair_live,
+        pair_raw_jpeg: args.pair_raw_jpeg.unwrap_or(cfg.preferences.pair_raw_jpeg),
+        update_existing_photos_to_raw_jpeg: args
+            .update_existing_photos_to_raw_jpeg
+            .unwrap_or(cfg.preferences.update_existing_photos_to_raw_jpeg),
         skip_incomplete_live_photos: effective_skip_incomplete,
         update_existing_photos_to_live: args
             .update_existing_photos_to_live
@@ -357,6 +374,7 @@ pub async fn handle_upload(
         upload_speed_limit_kbps: speed_limit,
         album_name: args.album.unwrap_or_default(),
         album_auto_mode: args.album_auto,
+        album_folder_level: args.album_folder_level.unwrap_or(cfg.preferences.album_folder_level),
         custom_endpoint_base: args.endpoint_base,
         dry_run: args.dry_run,
         schedule_enabled: cfg.preferences.schedule_enabled,
@@ -846,6 +864,7 @@ pub async fn handle_watch(
                     }
                     let live_opts = LivePhotoClassificationOptions {
                         enabled: cfg.preferences.pair_live_photos,
+                        pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
                         skip_incomplete: cfg.preferences.skip_incomplete_live_photos,
                         ignore_apple_metadata: false,
                         default_account: batch_account,
@@ -861,6 +880,8 @@ pub async fn handle_watch(
                         force_upload: cfg.preferences.force_upload,
                         delete_from_host: cfg.preferences.delete_from_host,
                         pair_live_photos: cfg.preferences.pair_live_photos,
+                        pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
+                        update_existing_photos_to_raw_jpeg: cfg.preferences.update_existing_photos_to_raw_jpeg,
                         skip_incomplete_live_photos: cfg.preferences.skip_incomplete_live_photos,
                         update_existing_photos_to_live: cfg.preferences.update_existing_photos_to_live,
                         ignore_apple_metadata: false,
@@ -871,6 +892,7 @@ pub async fn handle_watch(
                         upload_speed_limit_kbps: cfg.preferences.upload_speed_limit_kbps,
                         album_name: batch_album,
                         album_auto_mode: batch_album_auto,
+                        album_folder_level: cfg.preferences.album_folder_level,
                         custom_endpoint_base: None,
                         dry_run: args.dry_run,
                         schedule_enabled: cfg.preferences.schedule_enabled,

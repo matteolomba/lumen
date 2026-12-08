@@ -15,6 +15,7 @@ use crate::config::ConfigManager;
 use crate::dedup::{calculate_file_sha1, HashCache};
 use crate::filename_parser::parse_timestamp_from_filename;
 use crate::livephoto::{LivePhotoPair, UploadWorkItem};
+use crate::rawjpeg::RawJpegPair;
 use crate::safety::{classify_error, is_retryable, CircuitBreaker, ErrorKind};
 
 const MAX_TRANSIENT_RETRIES: usize = 3;
@@ -49,6 +50,8 @@ pub struct UploadOptions {
     pub force_upload: bool,
     pub delete_from_host: bool,
     pub pair_live_photos: bool,
+    pub pair_raw_jpeg: bool,
+    pub update_existing_photos_to_raw_jpeg: bool,
     pub skip_incomplete_live_photos: bool,
     pub update_existing_photos_to_live: bool,
     pub ignore_apple_metadata: bool,
@@ -59,6 +62,7 @@ pub struct UploadOptions {
     pub upload_speed_limit_kbps: u32,
     pub album_name: String,
     pub album_auto_mode: bool,
+    pub album_folder_level: usize,
     pub custom_endpoint_base: Option<String>,
     pub dry_run: bool,
     pub schedule_enabled: bool,
@@ -77,6 +81,8 @@ impl Default for UploadOptions {
             force_upload: false,
             delete_from_host: false,
             pair_live_photos: false,
+            pair_raw_jpeg: true,
+            update_existing_photos_to_raw_jpeg: false,
             skip_incomplete_live_photos: true,
             update_existing_photos_to_live: false,
             ignore_apple_metadata: false,
@@ -87,6 +93,7 @@ impl Default for UploadOptions {
             upload_speed_limit_kbps: 0,
             album_name: String::new(),
             album_auto_mode: false,
+            album_folder_level: 0,
             custom_endpoint_base: None,
             dry_run: false,
             schedule_enabled: false,
@@ -140,9 +147,29 @@ pub struct ThreadStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadComponentStatus {
+    pub file_path: String,
+    pub file_name: String,
+    pub status: String,
+    pub bytes_uploaded: i64,
+    pub bytes_total: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum UploadEvent {
     BatchStart { total_items: usize, total_bytes: i64 },
     ThreadProgress(ThreadStatus),
+    PairProgress {
+        worker_id: usize,
+        status: String,
+        file_path: String,
+        file_name: String,
+        message: String,
+        bytes_uploaded: i64,
+        bytes_total: i64,
+        attempt: usize,
+        components: Vec<UploadComponentStatus>,
+    },
     FileCompleted(FileUploadResult),
     AccountBlocked {
         email: String,
@@ -616,11 +643,14 @@ impl UploadEngine {
                 count_uploaded += 1;
                 if !opts.dry_run && !res.media_key.is_empty() && res.skip_code != "dry-run" {
                     let target_album = if opts.album_auto_mode {
-                        res.path.parent()
-                            .and_then(|p| p.file_name())
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_string()
+                        let mut dir = res.path.parent().unwrap_or_else(|| Path::new(""));
+                        for _ in 0..opts.album_folder_level {
+                            match dir.parent() {
+                                Some(parent) => dir = parent,
+                                None => break,
+                            }
+                        }
+                        dir.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
                     } else if !opts.album_name.is_empty() {
                         opts.album_name.clone()
                     } else {
@@ -780,6 +810,9 @@ impl UploadEngine {
             }
             UploadWorkItem::LivePhoto { pair, account_email } => {
                 Self::process_live_photo(worker_id, pair, account_email, api, opts, hash_cache, event_tx, breaker, cancelled, paused).await
+            }
+            UploadWorkItem::RawJpeg { pair, account_email } => {
+                Self::process_raw_jpeg(worker_id, pair, account_email, api, opts, hash_cache, event_tx, breaker, cancelled, paused).await
             }
         }
     }
@@ -1718,6 +1751,273 @@ impl UploadEngine {
             duration_ms: 0,
             account_email: account_email.to_string(),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_raw_jpeg(
+        worker_id: usize,
+        pair: &RawJpegPair,
+        account_email: &str,
+        api: &Api,
+        opts: &UploadOptions,
+        _hash_cache: Option<&HashCache>,
+        event_tx: &mpsc::Sender<UploadEvent>,
+        breaker: &CircuitBreaker,
+        cancelled: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> FileUploadResult {
+        let j_name = pair.jpeg_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let r_name = pair.raw_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let display_name = format!("{} + {}", j_name, r_name);
+
+        let j_meta = match fs::symlink_metadata(&pair.jpeg_path) {
+            Ok(m) => m,
+            Err(e) => {
+                return raw_jpeg_file_result(account_email, pair, 0, String::new(), true, false, "stat-failed", String::new(), e.to_string());
+            }
+        };
+        let r_meta = match fs::symlink_metadata(&pair.raw_path) {
+            Ok(m) => m,
+            Err(e) => {
+                return raw_jpeg_file_result(account_email, pair, 0, String::new(), true, false, "stat-failed", String::new(), e.to_string());
+            }
+        };
+        let total_size = (j_meta.len() + r_meta.len()) as i64;
+        if !j_meta.is_file() || j_meta.file_type().is_symlink() || !r_meta.is_file() || r_meta.file_type().is_symlink() {
+            return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "not-a-regular-file", String::new(), "One or more components of the RAW+JPEG pair is not a regular file".to_string());
+        }
+
+        let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
+            worker_id,
+            status: "hashing".to_string(),
+            file_path: pair.jpeg_path.to_string_lossy().to_string(),
+            file_name: display_name.clone(),
+            message: "Hashing RAW + JPEG pair...".to_string(),
+            bytes_uploaded: 0,
+            bytes_total: total_size,
+            attempt: 1,
+        })).await;
+
+        let (j_sha1, j_b64) = match calculate_file_sha1_async(&pair.jpeg_path).await {
+            Ok(h) => h,
+            Err(e) => return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "hash-failed", String::new(), e.to_string()),
+        };
+        let (r_sha1, r_b64) = match calculate_file_sha1_async(&pair.raw_path).await {
+            Ok(h) => h,
+            Err(e) => return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "hash-failed", String::new(), e.to_string()),
+        };
+
+        let mut j_remote: Option<String> = None;
+        let mut r_remote: Option<String> = None;
+        if !opts.force_upload {
+            match api.find_remote_media_by_hash(&j_sha1).await {
+                Ok(res) => j_remote = res,
+                Err(e) => {
+                    let err_str = e.to_string();
+                    let kind = classify_error(&err_str);
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        breaker.trip(kind, account_email, &err_str);
+                        return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "auth-failure", String::new(), err_str);
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
+                    }
+                    warn!("Remote JPEG hash check warning: {}, proceeding with upload", e);
+                }
+            }
+            match api.find_remote_media_by_hash(&r_sha1).await {
+                Ok(res) => r_remote = res,
+                Err(e) => {
+                    let err_str = e.to_string();
+                    let kind = classify_error(&err_str);
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        breaker.trip(kind, account_email, &err_str);
+                        return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "auth-failure", String::new(), err_str);
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
+                    }
+                    warn!("Remote RAW hash check warning: {}, proceeding with upload", e);
+                }
+            }
+
+            if j_remote.is_some() && r_remote.is_some() {
+                let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
+                    worker_id,
+                    status: "skipped".to_string(),
+                    file_path: pair.jpeg_path.to_string_lossy().to_string(),
+                    file_name: display_name.clone(),
+                    message: "Skipped: both RAW and JPEG already exist remotely".to_string(),
+                    bytes_uploaded: total_size,
+                    bytes_total: total_size,
+                    attempt: 1,
+                })).await;
+                return raw_jpeg_file_result(account_email, pair, total_size, j_remote.unwrap_or_default(), false, true, "remote-dedup", "Skipped: RAW+JPEG already exists remotely".to_string(), String::new());
+            }
+        }
+
+        if opts.dry_run {
+            return raw_jpeg_file_result(account_email, pair, total_size, "dry_run_key".to_string(), false, false, "dry-run", "Dry run: RAW+JPEG would be backed up".to_string(), String::new());
+        }
+
+        let timestamp = resolve_upload_timestamp(&pair.jpeg_path, &j_meta, opts.set_date_from_filename);
+        let j_size = j_meta.len() as i64;
+        let mut j_token = None;
+        let mut r_token = None;
+        let components = Arc::new(std::sync::Mutex::new(vec![
+            UploadComponentStatus {
+                file_path: pair.jpeg_path.to_string_lossy().to_string(),
+                file_name: j_name.clone(),
+                status: if j_remote.is_some() { "skipped" } else { "pending" }.to_string(),
+                bytes_uploaded: if j_remote.is_some() { j_size } else { 0 },
+                bytes_total: j_size,
+            },
+            UploadComponentStatus {
+                file_path: pair.raw_path.to_string_lossy().to_string(),
+                file_name: r_name.clone(),
+                status: if r_remote.is_some() { "skipped" } else { "pending" }.to_string(),
+                bytes_uploaded: if r_remote.is_some() { r_meta.len() as i64 } else { 0 },
+                bytes_total: r_meta.len() as i64,
+            },
+        ]));
+
+        if j_remote.is_none() {
+            let tx = event_tx.clone();
+            let disp = display_name.clone();
+            let p_str = pair.jpeg_path.to_string_lossy().to_string();
+            let comps = components.clone();
+            match Self::obtain_and_upload_resumable(api, _hash_cache, account_email, &pair.jpeg_path, &j_b64, j_size, opts.force_upload, cancelled.clone(), paused.clone(), move |bytes_up, _, att| {
+                let snapshot = {
+                    let mut guard = comps.lock().unwrap();
+                    guard[0].status = "uploading".to_string();
+                    guard[0].bytes_uploaded = bytes_up;
+                    guard.clone()
+                };
+                let _ = tx.try_send(UploadEvent::PairProgress {
+                    worker_id,
+                    status: "uploading".to_string(),
+                    file_path: p_str.clone(),
+                    file_name: disp.clone(),
+                    message: if att > 1 { format!("Uploading JPEG (attempt {})...", att) } else { "Uploading JPEG...".to_string() },
+                    bytes_uploaded: bytes_up,
+                    bytes_total: total_size,
+                    attempt: att,
+                    components: snapshot,
+                });
+            }).await {
+                Ok(tok) => j_token = Some(tok),
+                Err((code, msg)) => return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, code, String::new(), msg),
+            }
+            if let Ok(mut guard) = components.lock() {
+                guard[0].status = "completed".to_string();
+                guard[0].bytes_uploaded = j_size;
+            }
+        }
+
+        if r_remote.is_none() {
+            let tx = event_tx.clone();
+            let disp = display_name.clone();
+            let p_str = pair.jpeg_path.to_string_lossy().to_string();
+            let comps = components.clone();
+            match Self::obtain_and_upload_resumable(api, _hash_cache, account_email, &pair.raw_path, &r_b64, r_meta.len() as i64, opts.force_upload, cancelled.clone(), paused.clone(), move |bytes_up, _, att| {
+                let snapshot = {
+                    let mut guard = comps.lock().unwrap();
+                    guard[1].status = "uploading".to_string();
+                    guard[1].bytes_uploaded = bytes_up;
+                    guard.clone()
+                };
+                let _ = tx.try_send(UploadEvent::PairProgress {
+                    worker_id,
+                    status: "uploading".to_string(),
+                    file_path: p_str.clone(),
+                    file_name: disp.clone(),
+                    message: if att > 1 { format!("Uploading RAW (attempt {})...", att) } else { "Uploading RAW...".to_string() },
+                    bytes_uploaded: j_size + bytes_up,
+                    bytes_total: total_size,
+                    attempt: att,
+                    components: snapshot,
+                });
+            }).await {
+                Ok(tok) => r_token = Some(tok),
+                Err((code, msg)) => return raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, code, String::new(), msg),
+            }
+            if let Ok(mut guard) = components.lock() {
+                guard[1].status = "completed".to_string();
+                guard[1].bytes_uploaded = r_meta.len() as i64;
+            }
+        }
+
+        let final_components = components.lock().map(|guard| guard.clone()).unwrap_or_default();
+        let final_uploaded: i64 = final_components.iter().map(|c| c.bytes_uploaded).sum();
+        let _ = event_tx.send(UploadEvent::PairProgress {
+            worker_id,
+            status: "finalizing".to_string(),
+            file_path: pair.jpeg_path.to_string_lossy().to_string(),
+            file_name: display_name.clone(),
+            message: "Committing RAW + JPEG...".to_string(),
+            bytes_uploaded: final_uploaded,
+            bytes_total: total_size,
+            attempt: 1,
+            components: final_components,
+        }).await;
+
+        let committed = match (&j_remote, &r_remote, &j_token, &r_token) {
+            (None, None, Some(j), Some(r)) => api.commit_raw_jpeg(j, r, &j_name, &r_name, &j_sha1, &r_sha1, timestamp).await,
+            (None, Some(_), Some(j), _) => api.commit_upload(j, &j_name, &j_sha1, timestamp).await,
+            (Some(j_key), None, _, Some(r)) => {
+                if opts.update_existing_photos_to_raw_jpeg {
+                    api.commit_raw_jpeg_reconcile(r, &r_name, &r_sha1, &j_sha1, timestamp).await.map(|_| j_key.clone())
+                } else {
+                    api.commit_upload(r, &r_name, &r_sha1, timestamp).await
+                }
+            }
+            _ => unreachable!("RAW+JPEG commit state is inconsistent"),
+        };
+
+        match committed {
+            Ok(key) => {
+                let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
+                    worker_id,
+                    status: "completed".to_string(),
+                    file_path: pair.jpeg_path.to_string_lossy().to_string(),
+                    file_name: display_name,
+                    message: "Backup completed".to_string(),
+                    bytes_uploaded: total_size,
+                    bytes_total: total_size,
+                    attempt: 1,
+                })).await;
+                raw_jpeg_file_result(account_email, pair, total_size, key, false, false, String::new(), String::new(), String::new())
+            }
+            Err(e) => raw_jpeg_file_result(account_email, pair, total_size, String::new(), true, false, "commit-failed", String::new(), e.to_string()),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raw_jpeg_file_result(
+    account_email: &str,
+    pair: &RawJpegPair,
+    size_bytes: i64,
+    media_key: String,
+    is_error: bool,
+    skipped: bool,
+    skip_code: impl Into<String>,
+    skip_reason: String,
+    error_message: String,
+) -> FileUploadResult {
+    FileUploadResult {
+        media_key,
+        is_error,
+        is_live_photo: false,
+        skipped,
+        skip_code: skip_code.into(),
+        skip_reason,
+        error_message,
+        path: pair.jpeg_path.clone(),
+        paths: vec![pair.jpeg_path.clone(), pair.raw_path.clone()],
+        size_bytes,
+        duration_ms: 0,
+        account_email: account_email.to_string(),
     }
 }
 

@@ -937,6 +937,10 @@ impl Api {
             upload_token: photo_token.raw.clone(),
             file_name: file_name.to_string(),
             source_sha1: photo_sha1.to_vec(),
+            estimated_capture_time: Some(UploadTimestamp {
+                seconds: timestamp,
+                nanoseconds: 0,
+            }),
             filesystem_create_time: Some(UploadTimestamp {
                 seconds: timestamp,
                 nanoseconds: 0,
@@ -964,18 +968,40 @@ impl Api {
             result_item_mask: mask,
         };
 
+        let body_bytes = self.send_create_media_items(&endpoint, request).await?;
+
+        if let Ok(resp_proto) = CreateMediaItemsResponse::decode(&body_bytes[..]) {
+            for item in resp_proto.item {
+                if let Some(res) = item.result_item {
+                    if !res.media_key.is_empty() {
+                        return Ok(res.media_key);
+                    }
+                }
+            }
+        }
+
+        Err(ApiError::HttpStatus {
+            status: 200,
+            body: "Live Photo media key not received".to_string(),
+        })
+    }
+
+    async fn send_create_media_items(
+        &self,
+        endpoint: &str,
+        request: CreateMediaItemsRequest,
+    ) -> Result<Vec<u8>, ApiError> {
         let mut req_body = Vec::new();
         request.encode(&mut req_body).map_err(|e| ApiError::Protobuf(e.to_string()))?;
         let req_body = bytes::Bytes::from(req_body);
 
         let max_attempts = if self.token_manager.is_some() { 2 } else { 1 };
-        let mut body_bytes = Vec::new();
         for attempt in 0..max_attempts {
             let bearer = self.bearer_token().await?;
 
             let resp = self
                 .client
-                .post(&endpoint)
+                .post(endpoint)
                 .header("Accept-Encoding", "gzip")
                 .header("Accept-Language", &self.language)
                 .header("Content-Type", "application/x-protobuf")
@@ -1005,26 +1031,147 @@ impl Api {
                     body: String::from_utf8_lossy(&resp_bytes).to_string(),
                 });
             }
-
-            body_bytes = resp_bytes;
-            break;
+            return Ok(resp_bytes);
         }
 
-        if let Ok(resp_proto) = CreateMediaItemsResponse::decode(&body_bytes[..]) {
-            for item in resp_proto.item {
-                if let Some(res) = item.result_item {
-                    if !res.media_key.is_empty() {
-                        return Ok(res.media_key);
-                    }
-                }
-            }
-        }
+        Err(ApiError::Network("create media items request exhausted retries".to_string()))
+    }
 
-        Err(ApiError::HttpStatus {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_raw_jpeg(
+        &self,
+        jpeg_token: &ScottyFinalizeToken,
+        raw_token: &ScottyFinalizeToken,
+        jpeg_file_name: &str,
+        raw_file_name: &str,
+        jpeg_sha1: &[u8],
+        raw_sha1: &[u8],
+        timestamp: i64,
+    ) -> Result<String, ApiError> {
+        let endpoint = match &self.custom_endpoint_base {
+            Some(base) => format!("{}/16538846908252377752", base.trim_end_matches('/')),
+            None => format!("{}/16538846908252377752", DEFAULT_PHOTOS_DATA_BASE),
+        };
+
+        use base64::Engine;
+        let mask = base64::engine::general_purpose::STANDARD
+            .decode(LIVE_PHOTO_RESULT_ITEM_MASK_BASE64)
+            .unwrap_or_default();
+        let storage_policy = if self.saver && !self.use_quota { 1 } else { 3 };
+        let ts = || {
+            Some(UploadTimestamp {
+                seconds: timestamp,
+                nanoseconds: 0,
+            })
+        };
+
+        let request = CreateMediaItemsRequest {
+            blueprint_array: vec![
+                MediaItemBlueprint {
+                    upload_token: jpeg_token.raw.clone(),
+                    file_name: jpeg_file_name.to_string(),
+                    source_sha1: jpeg_sha1.to_vec(),
+                    estimated_capture_time: ts(),
+                    filesystem_create_time: ts(),
+                    filesystem_mod_time: ts(),
+                    storage_policy,
+                    reconcile_info: None,
+                    upload_quality: 1,
+                    live_photo_info: None,
+                },
+                MediaItemBlueprint {
+                    upload_token: raw_token.raw.clone(),
+                    file_name: raw_file_name.to_string(),
+                    source_sha1: raw_sha1.to_vec(),
+                    estimated_capture_time: ts(),
+                    filesystem_create_time: ts(),
+                    filesystem_mod_time: ts(),
+                    storage_policy,
+                    reconcile_info: None,
+                    upload_quality: 1,
+                    live_photo_info: None,
+                },
+            ],
+            upload_device_info: Some(UploadDeviceInfo {
+                model: self.model.clone(),
+                make: self.make.clone(),
+                android_api_version: self.android_api_version,
+            }),
+            result_item_mask: mask,
+        };
+
+        let body_bytes = self.send_create_media_items(&endpoint, request).await?;
+        media_key_from_create_response(&body_bytes).ok_or_else(|| ApiError::HttpStatus {
             status: 200,
-            body: "Live Photo media key not received".to_string(),
+            body: "RAW+JPEG media key not received".to_string(),
         })
     }
+
+    pub async fn commit_raw_jpeg_reconcile(
+        &self,
+        raw_token: &ScottyFinalizeToken,
+        raw_file_name: &str,
+        raw_sha1: &[u8],
+        jpeg_sha1: &[u8],
+        timestamp: i64,
+    ) -> Result<String, ApiError> {
+        let endpoint = match &self.custom_endpoint_base {
+            Some(base) => format!("{}/16538846908252377752", base.trim_end_matches('/')),
+            None => format!("{}/16538846908252377752", DEFAULT_PHOTOS_DATA_BASE),
+        };
+
+        use base64::Engine;
+        let mask = base64::engine::general_purpose::STANDARD
+            .decode(LIVE_PHOTO_RESULT_ITEM_MASK_BASE64)
+            .unwrap_or_default();
+        let storage_policy = if self.saver && !self.use_quota { 1 } else { 3 };
+        let ts = || {
+            Some(UploadTimestamp {
+                seconds: timestamp,
+                nanoseconds: 0,
+            })
+        };
+
+        let request = CreateMediaItemsRequest {
+            blueprint_array: vec![MediaItemBlueprint {
+                upload_token: raw_token.raw.clone(),
+                file_name: raw_file_name.to_string(),
+                source_sha1: raw_sha1.to_vec(),
+                estimated_capture_time: ts(),
+                filesystem_create_time: ts(),
+                filesystem_mod_time: ts(),
+                storage_policy,
+                reconcile_info: Some(Box::new(ReconcileInfo {
+                    reconcile_type: ReconcileType::VideoOriginal as i32,
+                    source_sha1: jpeg_sha1.to_vec(),
+                    photo_upload_blueprint: None,
+                })),
+                upload_quality: 1,
+                live_photo_info: None,
+            }],
+            upload_device_info: Some(UploadDeviceInfo {
+                model: self.model.clone(),
+                make: self.make.clone(),
+                android_api_version: self.android_api_version,
+            }),
+            result_item_mask: mask,
+        };
+
+        let body_bytes = self.send_create_media_items(&endpoint, request).await?;
+        media_key_from_create_response(&body_bytes).ok_or_else(|| ApiError::HttpStatus {
+            status: 200,
+            body: "RAW reconcile media key not received".to_string(),
+        })
+    }
+}
+
+fn media_key_from_create_response(body: &[u8]) -> Option<String> {
+    let response = CreateMediaItemsResponse::decode(body).ok()?;
+    response.item.into_iter().find_map(|item| {
+        item.result_item
+            .map(|result| result.media_key)
+            .filter(|key| !key.is_empty())
+    })
 }
 
 #[async_trait::async_trait]

@@ -470,6 +470,24 @@ export const ConfigManager = {
     }
   },
 
+  async SetPairRawJpeg(pairRawJpeg: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_pair_raw_jpeg', { pairRawJpeg });
+    }
+  },
+
+  async SetUpdateExistingPhotosToRawJpeg(updateExistingPhotosToRawJpeg: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_update_existing_photos_to_raw_jpeg', { updateExistingPhotosToRawJpeg });
+    }
+  },
+
+  async SetAlbumFolderLevel(albumFolderLevel: number): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_album_folder_level', { albumFolderLevel });
+    }
+  },
+
   async SetProxy(proxy: string): Promise<void> {
     if (hasTauri()) {
       return tauriInvoke('set_proxy', { proxy });

@@ -46,6 +46,8 @@ interface Settings {
   recursive: boolean
   forceUpload: boolean
   pairLivePhotos: boolean
+  pairRawJpeg: boolean
+  updateExistingPhotosToRawJpeg: boolean
   skipIncompleteLivePhotos: boolean
   updateExistingPhotosToLive: boolean
   deleteFromHost: boolean
@@ -53,6 +55,7 @@ interface Settings {
   setDateFromFilename: boolean
   excludePattern: string
   uploadThreads: number
+  albumFolderLevel: number
   minimizeToTray: boolean
   launchOnStartup: boolean
   notifyOnComplete: boolean
@@ -74,6 +77,8 @@ const settings = ref<Settings>({
   recursive: false,
   forceUpload: false,
   pairLivePhotos: false,
+  pairRawJpeg: true,
+  updateExistingPhotosToRawJpeg: false,
   skipIncompleteLivePhotos: true,
   updateExistingPhotosToLive: false,
   deleteFromHost: false,
@@ -81,6 +86,7 @@ const settings = ref<Settings>({
   setDateFromFilename: false,
   excludePattern: '',
   uploadThreads: 1,
+  albumFolderLevel: 0,
   minimizeToTray: false,
   launchOnStartup: false,
   notifyOnComplete: true,
@@ -269,6 +275,8 @@ onMounted(async () => {
       recursive: config.recursive || false,
       forceUpload: config.forceUpload || false,
       pairLivePhotos: config.pairLivePhotos || false,
+      pairRawJpeg: config.pairRawJpeg ?? true,
+      updateExistingPhotosToRawJpeg: config.updateExistingPhotosToRawJpeg || false,
       skipIncompleteLivePhotos: config.skipIncompleteLivePhotos ?? true,
       updateExistingPhotosToLive: config.updateExistingPhotosToLive || false,
       deleteFromHost: config.deleteFromHost || false,
@@ -276,6 +284,7 @@ onMounted(async () => {
       setDateFromFilename: config.setDateFromFilename || false,
       excludePattern: config.excludePattern || '',
       uploadThreads: config.uploadThreads || 4,
+      albumFolderLevel: config.albumFolderLevel ?? 0,
       minimizeToTray: config.minimizeToTray || false,
       launchOnStartup: config.launchOnStartup || false,
       notifyOnComplete: config.notifyOnComplete ?? true,
@@ -544,6 +553,24 @@ watch(() => settings.value.pairLivePhotos, (newValue, oldValue) => {
   )
 })
 
+watch(() => settings.value.pairRawJpeg, (newValue, oldValue) => {
+  if (isKeySuppressed('pairRawJpeg')) return
+  saveSetting(
+    'pairRawJpeg',
+    () => ConfigManager.SetPairRawJpeg(newValue),
+    () => { settings.value.pairRawJpeg = oldValue },
+  )
+})
+
+watch(() => settings.value.updateExistingPhotosToRawJpeg, (newValue, oldValue) => {
+  if (isKeySuppressed('updateExistingPhotosToRawJpeg')) return
+  saveSetting(
+    'updateExistingPhotosToRawJpeg',
+    () => ConfigManager.SetUpdateExistingPhotosToRawJpeg(newValue),
+    () => { settings.value.updateExistingPhotosToRawJpeg = oldValue },
+  )
+})
+
 watch(() => settings.value.skipIncompleteLivePhotos, (newValue, oldValue) => {
   if (isKeySuppressed('skipIncompleteLivePhotos')) return
   saveSetting(
@@ -609,6 +636,19 @@ watch(() => settings.value.uploadThreads, (newValue) => {
       () => { settings.value.uploadThreads = rollbackValue },
     )
   }, 200)
+})
+
+watch(() => settings.value.albumFolderLevel, (newValue, oldValue) => {
+  if (isKeySuppressed('albumFolderLevel')) return
+  if (newValue < 0) {
+    settings.value.albumFolderLevel = 0
+    return
+  }
+  saveSetting(
+    'albumFolderLevel',
+    () => ConfigManager.SetAlbumFolderLevel(newValue),
+    () => { settings.value.albumFolderLevel = oldValue },
+  )
 })
 
 watch(() => settings.value.minimizeToTray, (newValue, oldValue) => {
@@ -1132,6 +1172,68 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                     :aria-label="t('settings.updateExistingPhotos')"
                   />
                 </div>
+              </div>
+            </div>
+
+            <!-- Pair RAW + JPEG -->
+            <div class="flex flex-col gap-2.5 p-5">
+              <div class="flex items-center justify-between gap-4">
+                <div class="flex flex-col pr-2">
+                  <label
+                    for="pair-raw-jpeg-switch"
+                    class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                  >
+                    {{ t('settings.pairRawJpeg') }}
+                  </label>
+                  <span class="m3-body-medium mt-0.5">
+                    {{ t('settings.pairRawJpegSubtitle') }}
+                  </span>
+                </div>
+                <M3Switch
+                  id="pair-raw-jpeg-switch"
+                  v-model="settings.pairRawJpeg"
+                  :aria-label="t('settings.pairRawJpeg')"
+                />
+              </div>
+              <div
+                v-if="settings.pairRawJpeg"
+                class="flex flex-col gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-high)]/70 p-3 border border-[var(--md-sys-color-outline-variant)]/30 mt-1"
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <span class="m3-body-large text-[var(--md-sys-color-on-surface)]">
+                    {{ t('settings.updateExistingRawJpeg') }}
+                  </span>
+                  <M3Switch
+                    v-model="settings.updateExistingPhotosToRawJpeg"
+                    :aria-label="t('settings.updateExistingRawJpeg')"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- Auto Album Folder Level -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+              <div class="flex flex-col pr-2">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                  {{ t('settings.albumFolderLevel') }}
+                </span>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.albumFolderLevelSubtitle') }}
+                </span>
+              </div>
+              <div class="flex items-center gap-3 w-64 shrink-0 self-start sm:self-auto">
+                <M3Slider
+                  v-model="settings.albumFolderLevel"
+                  :min="0"
+                  :max="10"
+                  :stops="false"
+                  :labeled="false"
+                  :aria-label="t('settings.albumFolderLevel')"
+                  class="flex-1"
+                />
+                <span class="shrink-0 m3-label-large text-[var(--md-sys-color-primary)] w-8 text-right">
+                  {{ settings.albumFolderLevel }}
+                </span>
               </div>
             </div>
 

@@ -441,6 +441,8 @@ export class Preferences {
     "recursive": boolean;
     "forceUpload": boolean;
     "pairLivePhotos": boolean;
+    "pairRawJpeg": boolean;
+    "updateExistingPhotosToRawJpeg": boolean;
     "skipIncompleteLivePhotos": boolean;
     "updateExistingPhotosToLive": boolean;
     "uploadThreads": number;
@@ -471,6 +473,7 @@ export class Preferences {
      */
     "albumName": string;
     "albumAutoMode": boolean;
+    "albumFolderLevel": number;
 
     /** Creates a new Preferences instance. */
     constructor($$source: Partial<Preferences> = {}) {
@@ -491,6 +494,12 @@ export class Preferences {
         }
         if (!("pairLivePhotos" in $$source)) {
             this["pairLivePhotos"] = false;
+        }
+        if (!("pairRawJpeg" in $$source)) {
+            this["pairRawJpeg"] = false;
+        }
+        if (!("updateExistingPhotosToRawJpeg" in $$source)) {
+            this["updateExistingPhotosToRawJpeg"] = false;
         }
         if (!("skipIncompleteLivePhotos" in $$source)) {
             this["skipIncompleteLivePhotos"] = false;
@@ -563,6 +572,9 @@ export class Preferences {
         }
         if (!("albumAutoMode" in $$source)) {
             this["albumAutoMode"] = false;
+        }
+        if (!("albumFolderLevel" in $$source)) {
+            this["albumFolderLevel"] = 0;
         }
 
         Object.assign(this, $$source);

@@ -1,3 +1,4 @@
+use crate::rawjpeg::RawJpegPair;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -32,8 +33,18 @@ pub struct LivePhotoPair {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadWorkItem {
-    Single { path: PathBuf, account_email: String },
-    LivePhoto { pair: LivePhotoPair, account_email: String },
+    Single {
+        path: PathBuf,
+        account_email: String,
+    },
+    LivePhoto {
+        pair: LivePhotoPair,
+        account_email: String,
+    },
+    RawJpeg {
+        pair: RawJpegPair,
+        account_email: String,
+    },
 }
 
 impl UploadWorkItem {
@@ -41,13 +52,17 @@ impl UploadWorkItem {
         match self {
             Self::Single { path, .. } => path,
             Self::LivePhoto { pair, .. } => &pair.photo_path,
+            Self::RawJpeg { pair, .. } => &pair.jpeg_path,
         }
     }
 
     pub fn all_paths(&self) -> Vec<&Path> {
         match self {
             Self::Single { path, .. } => vec![path.as_path()],
-            Self::LivePhoto { pair, .. } => vec![pair.photo_path.as_path(), pair.video_path.as_path()],
+            Self::LivePhoto { pair, .. } => {
+                vec![pair.photo_path.as_path(), pair.video_path.as_path()]
+            }
+            Self::RawJpeg { pair, .. } => vec![pair.jpeg_path.as_path(), pair.raw_path.as_path()],
         }
     }
 
@@ -55,6 +70,7 @@ impl UploadWorkItem {
         match self {
             Self::Single { account_email, .. } => account_email,
             Self::LivePhoto { account_email, .. } => account_email,
+            Self::RawJpeg { account_email, .. } => account_email,
         }
     }
 }
@@ -69,6 +85,7 @@ pub struct PreflightWarning {
 #[derive(Debug, Clone)]
 pub struct LivePhotoClassificationOptions {
     pub enabled: bool,
+    pub pair_raw_jpeg: bool,
     pub skip_incomplete: bool,
     pub ignore_apple_metadata: bool,
     pub default_account: String,
@@ -78,6 +95,7 @@ impl Default for LivePhotoClassificationOptions {
     fn default() -> Self {
         Self {
             enabled: false,
+            pair_raw_jpeg: true,
             skip_incomplete: true,
             ignore_apple_metadata: false,
             default_account: String::new(),
@@ -100,7 +118,10 @@ pub fn read_photo_content_identifier(path: &Path) -> Result<String, LivePhotoErr
     // Search for Apple MakerNote marker
     let marker = APPLE_MAKER_NOTE_HEADER;
     let mut search_from = 0;
-    while let Some(pos) = buf[search_from..].windows(marker.len()).position(|w| w == marker) {
+    while let Some(pos) = buf[search_from..]
+        .windows(marker.len())
+        .position(|w| w == marker)
+    {
         let abs_pos = search_from + pos;
         if let Ok(id) = parse_apple_maker_note(&buf[abs_pos..]) {
             return Ok(id);
@@ -154,7 +175,11 @@ fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
         let tiff_base = 12usize;
         let ifd_pos = match tiff_base.checked_add(ifd_offset) {
             Some(o) => o,
-            None => return Err(LivePhotoError::ParseError("ifd offset overflow".to_string())),
+            None => {
+                return Err(LivePhotoError::ParseError(
+                    "ifd offset overflow".to_string(),
+                ))
+            }
         };
         if data.len() < ifd_pos.saturating_add(2) {
             return Err(LivePhotoError::ParseError("ifd out of bounds".to_string()));
@@ -186,7 +211,9 @@ fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
                 if offset <= data.len() && count <= data.len().saturating_sub(offset) {
                     &data[offset..offset + count]
                 } else {
-                    return Err(LivePhotoError::ParseError("content identifier out of bounds".to_string()));
+                    return Err(LivePhotoError::ParseError(
+                        "content identifier out of bounds".to_string(),
+                    ));
                 }
             };
             let trimmed = std::str::from_utf8(val_bytes)
@@ -281,13 +308,28 @@ fn candidate_type(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn filename_match_key(path: &Path) -> String {
+pub(crate) fn filename_match_key(path: &Path) -> String {
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     dir.join(stem).to_string_lossy().to_string()
 }
 
 pub fn classify_upload_work(
+    paths: &[PathBuf],
+    options: &LivePhotoClassificationOptions,
+) -> (Vec<UploadWorkItem>, Vec<PreflightWarning>) {
+    let (work, warnings) = classify_live_photo_work(paths, options);
+    if !options.pair_raw_jpeg {
+        return (work, warnings);
+    }
+    crate::rawjpeg::pair_raw_jpeg_work(work, options, warnings)
+}
+
+fn classify_live_photo_work(
     paths: &[PathBuf],
     options: &LivePhotoClassificationOptions,
 ) -> (Vec<UploadWorkItem>, Vec<PreflightWarning>) {
@@ -330,12 +372,20 @@ pub fn classify_upload_work(
                         }
                     }
                 };
-                candidates_map.entry(id).or_default().photos.push((index, path.clone()));
+                candidates_map
+                    .entry(id)
+                    .or_default()
+                    .photos
+                    .push((index, path.clone()));
             }
             Some("video") => {
                 if options.ignore_apple_metadata {
                     let id = filename_match_key(path);
-                    candidates_map.entry(id).or_default().videos.push((index, path.clone()));
+                    candidates_map
+                        .entry(id)
+                        .or_default()
+                        .videos
+                        .push((index, path.clone()));
                 } else {
                     match read_video_live_photo_metadata(path) {
                         Ok(meta) => {
@@ -349,7 +399,11 @@ pub fn classify_upload_work(
                             }
                             let id = meta.content_identifier.to_lowercase();
                             if !id.is_empty() {
-                                candidates_map.entry(id).or_default().videos.push((index, path.clone()));
+                                candidates_map
+                                    .entry(id)
+                                    .or_default()
+                                    .videos
+                                    .push((index, path.clone()));
                             }
                         }
                         Err(LivePhotoError::MissingContentIdentifier) => continue,
@@ -380,7 +434,11 @@ pub fn classify_upload_work(
             pairs_by_index.insert(
                 pair_index,
                 LivePhotoPair {
-                    content_identifier: if options.ignore_apple_metadata { String::new() } else { identifier.clone() },
+                    content_identifier: if options.ignore_apple_metadata {
+                        String::new()
+                    } else {
+                        identifier.clone()
+                    },
                     photo_path: p_path.clone(),
                     video_path: v_path.clone(),
                 },
@@ -401,7 +459,8 @@ pub fn classify_upload_work(
             warnings.push(PreflightWarning {
                 paths,
                 code: "ambiguous-identifier".to_string(),
-                message: "multiple photo or video candidates share one Live Photo identifier".to_string(),
+                message: "multiple photo or video candidates share one Live Photo identifier"
+                    .to_string(),
             });
             continue;
         }
@@ -458,6 +517,7 @@ mod tests {
         ];
         let options = LivePhotoClassificationOptions {
             enabled: true,
+            pair_raw_jpeg: false,
             skip_incomplete: false,
             ignore_apple_metadata: true,
             default_account: "test@example.com".to_string(),
@@ -466,7 +526,10 @@ mod tests {
         let (work, _warnings) = classify_upload_work(&paths, &options);
         assert_eq!(work.len(), 2);
         match &work[0] {
-            UploadWorkItem::LivePhoto { pair, account_email } => {
+            UploadWorkItem::LivePhoto {
+                pair,
+                account_email,
+            } => {
                 assert_eq!(pair.photo_path, paths[0]);
                 assert_eq!(pair.video_path, paths[1]);
                 assert_eq!(account_email, "test@example.com");
@@ -474,7 +537,10 @@ mod tests {
             _ => panic!("expected LivePhoto pair"),
         }
         match &work[1] {
-            UploadWorkItem::Single { path, account_email } => {
+            UploadWorkItem::Single {
+                path,
+                account_email,
+            } => {
                 assert_eq!(path, &paths[2]);
                 assert_eq!(account_email, "test@example.com");
             }
@@ -491,6 +557,7 @@ mod tests {
         ];
         let options = LivePhotoClassificationOptions {
             enabled: true,
+            pair_raw_jpeg: false,
             skip_incomplete: true,
             ignore_apple_metadata: true,
             default_account: "test@example.com".to_string(),
@@ -528,12 +595,19 @@ mod tests {
         // > 2 MB leading mdat padding before QuickTime moov keys
         let padding = vec![0u8; 2 * 1024 * 1024 + 4096];
         f.write_all(&padding).unwrap();
-        f.write_all(b"com.apple.quicktime.content.identifier\0\0=12345678-1234-1234-1234-1234567890AB").unwrap();
-        f.write_all(b"com.apple.quicktime.still-image-time").unwrap();
+        f.write_all(
+            b"com.apple.quicktime.content.identifier\0\0=12345678-1234-1234-1234-1234567890AB",
+        )
+        .unwrap();
+        f.write_all(b"com.apple.quicktime.still-image-time")
+            .unwrap();
         f.flush().unwrap();
 
         let meta = read_video_live_photo_metadata(&mov).unwrap();
-        assert_eq!(meta.content_identifier, "12345678-1234-1234-1234-1234567890AB");
+        assert_eq!(
+            meta.content_identifier,
+            "12345678-1234-1234-1234-1234567890AB"
+        );
         assert!(meta.has_still_image_time);
     }
 }

@@ -1,8 +1,8 @@
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
-use serde::{Deserialize, Serialize};
 
 use crate::keyring::{KeyringStorage, MockKeyringProvider};
 
@@ -127,6 +127,10 @@ pub struct Preferences {
     pub force_upload: bool,
     #[serde(default, rename = "pair_live_photos")]
     pub pair_live_photos: bool,
+    #[serde(default = "default_true", rename = "pair_raw_jpeg")]
+    pub pair_raw_jpeg: bool,
+    #[serde(default, rename = "update_existing_photos_to_raw_jpeg")]
+    pub update_existing_photos_to_raw_jpeg: bool,
     #[serde(default = "default_true", rename = "skip_incomplete_live_photos")]
     pub skip_incomplete_live_photos: bool,
     #[serde(default, rename = "update_existing_photos_to_live")]
@@ -161,9 +165,16 @@ pub struct Preferences {
     pub recent_albums: Vec<String>,
     #[serde(default = "default_true", rename = "auto_check_updates")]
     pub auto_check_updates: bool,
-    #[serde(default = "default_auto_update_interval_hours", rename = "auto_update_interval_hours")]
+    #[serde(
+        default = "default_auto_update_interval_hours",
+        rename = "auto_update_interval_hours"
+    )]
     pub auto_update_interval_hours: u32,
-    #[serde(default, rename = "last_update_check", deserialize_with = "deserialize_last_update_check")]
+    #[serde(
+        default,
+        rename = "last_update_check",
+        deserialize_with = "deserialize_last_update_check"
+    )]
     pub last_update_check: i64,
     #[serde(default, rename = "schedule_enabled")]
     pub schedule_enabled: bool,
@@ -181,6 +192,8 @@ pub struct Preferences {
     pub album_name: String,
     #[serde(default, skip_serializing)]
     pub album_auto_mode: bool,
+    #[serde(default, rename = "album_folder_level")]
+    pub album_folder_level: usize,
 }
 
 fn default_locale() -> String {
@@ -275,6 +288,8 @@ impl Default for Preferences {
             recursive: false,
             force_upload: false,
             pair_live_photos: false,
+            pair_raw_jpeg: true,
+            update_existing_photos_to_raw_jpeg: false,
             skip_incomplete_live_photos: true,
             update_existing_photos_to_live: false,
             upload_threads: 3,
@@ -302,6 +317,7 @@ impl Default for Preferences {
             locale: default_locale(),
             album_name: String::new(),
             album_auto_mode: false,
+            album_folder_level: 0,
         }
     }
 }
@@ -424,7 +440,10 @@ impl ConfigManager {
     }
 
     pub fn new_with_mock_keyring(config_path: PathBuf) -> Self {
-        Self::new(config_path, Arc::new(KeyringStorage::new(Arc::new(MockKeyringProvider::new()))))
+        Self::new(
+            config_path,
+            Arc::new(KeyringStorage::new(Arc::new(MockKeyringProvider::new()))),
+        )
     }
 
     pub fn global() -> &'static ConfigManager {
@@ -507,25 +526,29 @@ impl ConfigManager {
                     let has_preferences = map.contains_key(&preferences_key);
 
                     if has_account || has_preferences {
-                        return serde_yaml::from_value::<Config>(val).map_err(|e| {
-                            format!("Configuration file is corrupted: {}", e)
-                        });
+                        return serde_yaml::from_value::<Config>(val)
+                            .map_err(|e| format!("Configuration file is corrupted: {}", e));
                     }
 
-                    let has_legacy_key = LEGACY_FLAT_KEYS.iter().any(|k| {
-                        map.contains_key(serde_yaml::Value::String((*k).to_string()))
-                    });
+                    let has_legacy_key = LEGACY_FLAT_KEYS
+                        .iter()
+                        .any(|k| map.contains_key(serde_yaml::Value::String((*k).to_string())));
                     if has_legacy_key {
-                        let flat = serde_yaml::from_value::<LegacyFlatConfig>(val).map_err(|e| {
-                            format!("Legacy configuration file is corrupted: {}", e)
-                        })?;
+                        let flat =
+                            serde_yaml::from_value::<LegacyFlatConfig>(val).map_err(|e| {
+                                format!("Legacy configuration file is corrupted: {}", e)
+                            })?;
                         return Ok(flat.to_config());
                     }
 
-                    return Err("Configuration file contains unrecognized top-level keys".to_string());
+                    return Err(
+                        "Configuration file contains unrecognized top-level keys".to_string()
+                    );
                 }
                 _ => {
-                    return Err("Configuration file is corrupted or unrecognized YAML/JSON".to_string());
+                    return Err(
+                        "Configuration file is corrupted or unrecognized YAML/JSON".to_string()
+                    );
                 }
             }
         }
@@ -537,15 +560,13 @@ impl ConfigManager {
                     return Ok(Config::default());
                 }
                 if obj.contains_key("account") || obj.contains_key("preferences") {
-                    return serde_json::from_value::<Config>(val).map_err(|e| {
-                        format!("Configuration JSON is corrupted: {}", e)
-                    });
+                    return serde_json::from_value::<Config>(val)
+                        .map_err(|e| format!("Configuration JSON is corrupted: {}", e));
                 }
                 let has_legacy_key = LEGACY_FLAT_KEYS.iter().any(|k| obj.contains_key(*k));
                 if has_legacy_key {
-                    let flat = serde_json::from_value::<LegacyFlatConfig>(val).map_err(|e| {
-                        format!("Legacy configuration JSON is corrupted: {}", e)
-                    })?;
+                    let flat = serde_json::from_value::<LegacyFlatConfig>(val)
+                        .map_err(|e| format!("Legacy configuration JSON is corrupted: {}", e))?;
                     return Ok(flat.to_config());
                 }
             }
@@ -565,7 +586,8 @@ impl ConfigManager {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("config.yaml");
-        let temp_path = path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
+        let temp_path =
+            path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
 
         {
             use std::io::Write;
@@ -632,10 +654,16 @@ impl ConfigManager {
         let cfg = self.config.read().unwrap();
         for cred in &cfg.account.credentials {
             let params: std::collections::HashMap<String, String> =
-                url::form_urlencoded::parse(cred.as_bytes()).into_owned().collect();
+                url::form_urlencoded::parse(cred.as_bytes())
+                    .into_owned()
+                    .collect();
             if let Some(parsed_email) = params.get("Email") {
                 if parsed_email.eq_ignore_ascii_case(&email) {
-                    if params.get("Token").map(|t| !t.trim().is_empty()).unwrap_or(false) {
+                    if params
+                        .get("Token")
+                        .map(|t| !t.trim().is_empty())
+                        .unwrap_or(false)
+                    {
                         return Ok(cred.clone());
                     }
                     found_sanitized_without_token = true;
@@ -659,7 +687,11 @@ impl ConfigManager {
         Err(format!("no credentials found for account: {}", email))
     }
 
-    pub fn save_credential(&self, email: &str, credential: &str) -> Result<SaveCredentialResult, String> {
+    pub fn save_credential(
+        &self,
+        email: &str,
+        credential: &str,
+    ) -> Result<SaveCredentialResult, String> {
         let email = email.trim();
         if email.is_empty() {
             return Err("email cannot be empty".to_string());
@@ -678,7 +710,9 @@ impl ConfigManager {
             cfg.account.selected = email.to_string();
             // Remove existing entry for same email if present
             cfg.account.credentials.retain(|c| {
-                if let Some((_, e)) = url::form_urlencoded::parse(c.as_bytes()).find(|(k, _)| k == "Email") {
+                if let Some((_, e)) =
+                    url::form_urlencoded::parse(c.as_bytes()).find(|(k, _)| k == "Email")
+                {
                     !e.eq_ignore_ascii_case(email)
                 } else {
                     true
@@ -689,10 +723,13 @@ impl ConfigManager {
             } else {
                 let sanitized: String = url::form_urlencoded::parse(credential.as_bytes())
                     .filter(|(k, _)| k != "Token")
-                    .fold(url::form_urlencoded::Serializer::new(String::new()), |mut ser, (k, v)| {
-                        ser.append_pair(&k, &v);
-                        ser
-                    })
+                    .fold(
+                        url::form_urlencoded::Serializer::new(String::new()),
+                        |mut ser, (k, v)| {
+                            ser.append_pair(&k, &v);
+                            ser
+                        },
+                    )
                     .finish();
                 cfg.account.credentials.push(sanitized);
             }
@@ -729,18 +766,25 @@ impl ConfigManager {
 
         self.update(|cfg| {
             cfg.account.credentials.retain(|c| {
-                if let Some((_, e)) = url::form_urlencoded::parse(c.as_bytes()).find(|(k, _)| k == "Email") {
+                if let Some((_, e)) =
+                    url::form_urlencoded::parse(c.as_bytes()).find(|(k, _)| k == "Email")
+                {
                     !e.eq_ignore_ascii_case(email)
                 } else {
                     true
                 }
             });
             if cfg.account.selected.eq_ignore_ascii_case(email) {
-                cfg.account.selected = cfg.account.credentials.first().and_then(|c| {
-                    url::form_urlencoded::parse(c.as_bytes())
-                        .find(|(k, _)| k == "Email")
-                        .map(|(_, v)| v.into_owned())
-                }).unwrap_or_default();
+                cfg.account.selected = cfg
+                    .account
+                    .credentials
+                    .first()
+                    .and_then(|c| {
+                        url::form_urlencoded::parse(c.as_bytes())
+                            .find(|(k, _)| k == "Email")
+                            .map(|(_, v)| v.into_owned())
+                    })
+                    .unwrap_or_default();
             }
             for wf in &mut cfg.preferences.watched_folder_configs {
                 if wf.account_email.eq_ignore_ascii_case(email) {
@@ -944,11 +988,17 @@ force_upload: true
 
         let result = mgr.save_credential(email, cred).unwrap();
         assert!(!result.keyring_saved, "Keyring should not have been used");
-        assert!(result.fallback_saved, "Fallback storage should have been used");
+        assert!(
+            result.fallback_saved,
+            "Fallback storage should have been used"
+        );
 
         // Verify content written to file
         let file_content = fs::read_to_string(&path).unwrap();
-        assert!(file_content.contains("fallback_secret"), "Config file must contain fallback credential");
+        assert!(
+            file_content.contains("fallback_secret"),
+            "Config file must contain fallback credential"
+        );
         assert!(file_content.contains("fallback@example.com"));
 
         #[cfg(unix)]
@@ -971,19 +1021,28 @@ force_upload: true
 
         // Default when neither exists
         assert_eq!(determine_hash_cache_path(path), path.join("hash_cache.db"));
-        assert_eq!(determine_album_registry_path(path), path.join("album_registry.json"));
+        assert_eq!(
+            determine_album_registry_path(path),
+            path.join("album_registry.json")
+        );
 
         // If hashes.db exists, it should fall back to it
         fs::write(path.join("hashes.db"), b"").unwrap();
         fs::write(path.join("albums.json"), b"").unwrap();
         assert_eq!(determine_hash_cache_path(path), path.join("hashes.db"));
-        assert_eq!(determine_album_registry_path(path), path.join("albums.json"));
+        assert_eq!(
+            determine_album_registry_path(path),
+            path.join("albums.json")
+        );
 
         // If hash_cache.db exists, it takes precedence
         fs::write(path.join("hash_cache.db"), b"").unwrap();
         fs::write(path.join("album_registry.json"), b"").unwrap();
         assert_eq!(determine_hash_cache_path(path), path.join("hash_cache.db"));
-        assert_eq!(determine_album_registry_path(path), path.join("album_registry.json"));
+        assert_eq!(
+            determine_album_registry_path(path),
+            path.join("album_registry.json")
+        );
     }
 
     #[test]
@@ -1022,7 +1081,10 @@ preferences:
         let mut bak = path.as_os_str().to_os_string();
         bak.push(".corrupt");
         let bak_path = PathBuf::from(bak);
-        assert!(bak_path.exists(), "corrupt config backup should be preserved");
+        assert!(
+            bak_path.exists(),
+            "corrupt config backup should be preserved"
+        );
         assert_eq!(mgr.get_config().account.selected, "");
     }
 

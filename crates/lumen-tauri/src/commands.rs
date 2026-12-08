@@ -103,6 +103,8 @@ pub fn get_settings(state: tauri::State<AppState>) -> Preferences {
         recursive: cfg.preferences.recursive,
         force_upload: cfg.preferences.force_upload,
         pair_live_photos: cfg.preferences.pair_live_photos,
+        pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
+        update_existing_photos_to_raw_jpeg: cfg.preferences.update_existing_photos_to_raw_jpeg,
         skip_incomplete_live_photos: cfg.preferences.skip_incomplete_live_photos,
         update_existing_photos_to_live: cfg.preferences.update_existing_photos_to_live,
         upload_threads: cfg.preferences.upload_threads as u32,
@@ -142,6 +144,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Preferences {
         locale: cfg.preferences.locale,
         album_name: cfg.preferences.album_name,
         album_auto_mode: cfg.preferences.album_auto_mode,
+        album_folder_level: cfg.preferences.album_folder_level as u32,
     }
 }
 
@@ -215,6 +218,33 @@ pub fn set_use_quota(use_quota: bool, state: tauri::State<AppState>) -> Result<(
 pub fn set_pair_live_photos(pair_live_photos: bool, state: tauri::State<AppState>) -> Result<(), String> {
     state.config_manager.update(|cfg| {
         cfg.preferences.pair_live_photos = pair_live_photos;
+    })
+}
+
+#[tauri::command]
+pub fn set_pair_raw_jpeg(pair_raw_jpeg: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    state.config_manager.update(|cfg| {
+        cfg.preferences.pair_raw_jpeg = pair_raw_jpeg;
+    })
+}
+
+#[tauri::command]
+pub fn set_update_existing_photos_to_raw_jpeg(
+    update_existing_photos_to_raw_jpeg: bool,
+    state: tauri::State<AppState>,
+) -> Result<(), String> {
+    state.config_manager.update(|cfg| {
+        cfg.preferences.update_existing_photos_to_raw_jpeg = update_existing_photos_to_raw_jpeg;
+    })
+}
+
+#[tauri::command]
+pub fn set_album_folder_level(
+    album_folder_level: u32,
+    state: tauri::State<AppState>,
+) -> Result<(), String> {
+    state.config_manager.update(|cfg| {
+        cfg.preferences.album_folder_level = album_folder_level as usize;
     })
 }
 
@@ -1778,6 +1808,7 @@ pub fn execute_upload_inner(
         let scan_cancelled_blocking = scan_cancelled.clone();
         let live_photo_opts = LivePhotoClassificationOptions {
             enabled: cfg.preferences.pair_live_photos,
+            pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
             skip_incomplete: cfg.preferences.skip_incomplete_live_photos,
             ignore_apple_metadata: false,
             default_account: account.clone(),
@@ -1835,6 +1866,9 @@ pub fn execute_upload_inner(
                             lumen_core::livephoto::UploadWorkItem::LivePhoto { account_email, .. } => {
                                 *account_email = folder_cfg.account_email;
                             }
+                            lumen_core::livephoto::UploadWorkItem::RawJpeg { account_email, .. } => {
+                                *account_email = folder_cfg.account_email;
+                            }
                         }
                     }
                 }
@@ -1877,6 +1911,8 @@ pub fn execute_upload_inner(
             force_upload: cfg.preferences.force_upload,
             delete_from_host,
             pair_live_photos: cfg.preferences.pair_live_photos,
+            pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
+            update_existing_photos_to_raw_jpeg: cfg.preferences.update_existing_photos_to_raw_jpeg,
             skip_incomplete_live_photos: cfg.preferences.skip_incomplete_live_photos,
             update_existing_photos_to_live: cfg.preferences.update_existing_photos_to_live,
             ignore_apple_metadata: false,
@@ -1887,6 +1923,7 @@ pub fn execute_upload_inner(
             upload_speed_limit_kbps: cfg.preferences.upload_speed_limit_kbps,
             album_name,
             album_auto_mode,
+            album_folder_level: cfg.preferences.album_folder_level,
             custom_endpoint_base: std::env::var("LUMEN_API_ENDPOINT").ok(),
             dry_run: dry_run_override.unwrap_or(if is_watched { false } else { cfg.preferences.dry_run }),
             schedule_enabled: cfg.preferences.schedule_enabled,
@@ -2006,6 +2043,40 @@ pub fn execute_upload_inner(
                                 bytes_uploaded: status.bytes_uploaded.max(0) as u64,
                                 bytes_total: status.bytes_total.max(0) as u64,
                                 attempt: status.attempt,
+                                components: Vec::new(),
+                            };
+                            let _ = app_clone.emit("ThreadStatus", status_model);
+                        }
+                        UploadEvent::PairProgress {
+                            worker_id,
+                            status,
+                            file_path,
+                            file_name,
+                            message,
+                            bytes_uploaded,
+                            bytes_total,
+                            attempt,
+                            components,
+                        } => {
+                            let status_model = crate::models::ThreadStatus {
+                                worker_id,
+                                status,
+                                file_path,
+                                file_name,
+                                message,
+                                bytes_uploaded: bytes_uploaded.max(0) as u64,
+                                bytes_total: bytes_total.max(0) as u64,
+                                attempt,
+                                components: components
+                                    .into_iter()
+                                    .map(|component| crate::models::UploadComponentStatus {
+                                        file_path: component.file_path,
+                                        file_name: component.file_name,
+                                        status: component.status,
+                                        bytes_uploaded: component.bytes_uploaded.max(0) as u64,
+                                        bytes_total: component.bytes_total.max(0) as u64,
+                                    })
+                                    .collect(),
                             };
                             let _ = app_clone.emit("ThreadStatus", status_model);
                         }
@@ -2199,6 +2270,7 @@ pub async fn scan_for_review(
 
         let live_photo_opts = LivePhotoClassificationOptions {
             enabled: cfg.preferences.pair_live_photos,
+            pair_raw_jpeg: cfg.preferences.pair_raw_jpeg,
             skip_incomplete: cfg.preferences.skip_incomplete_live_photos,
             ignore_apple_metadata: false,
             default_account: cfg.account.selected.clone(),

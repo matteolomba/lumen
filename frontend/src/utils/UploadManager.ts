@@ -6,6 +6,14 @@ import {
   type UploadResults,
 } from "./uploadResults";
 
+export interface UploadComponentStatus {
+  FilePath: string;
+  FileName: string;
+  Status: string;
+  BytesUploaded: number;
+  BytesTotal: number;
+}
+
 export interface ThreadStatus {
   WorkerID: number;
   Status: string;
@@ -15,6 +23,7 @@ export interface ThreadStatus {
   BytesUploaded: number;
   BytesTotal: number;
   Attempt: number;
+  Components?: UploadComponentStatus[];
 }
 
 export interface FileUploadResult {
@@ -251,7 +260,7 @@ class UploadManager {
       if (thread.Status === 'error' && prevThread?.Message !== thread.Message) {
         window.dispatchEvent(new CustomEvent('uploadError', { detail: thread }));
       }
-      
+
       this.state.threads.set(thread.WorkerID, thread);
       this.updateBytesAndSpeed();
     });

@@ -13,6 +13,7 @@ pub mod keyring;
 pub mod livephoto;
 pub mod net;
 pub mod proto;
+pub mod rawjpeg;
 pub mod safety;
 pub mod scanner;
 pub mod updater;

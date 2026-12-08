@@ -285,6 +285,10 @@ export function SetAlbumAutoMode(autoMode: boolean): $CancellablePromise<void> {
     return $Call.ByID(1875085042, autoMode);
 }
 
+export function SetAlbumFolderLevel(albumFolderLevel: number): $CancellablePromise<void> {
+    return $Call.ByID(3202765728, albumFolderLevel);
+}
+
 export function SetAlbumName(albumName: string): $CancellablePromise<void> {
     return $Call.ByID(1670821521, albumName);
 }
@@ -339,6 +343,10 @@ export function SetPairLivePhotos(pairLivePhotos: boolean): $CancellablePromise<
     return $Call.ByID(3112837812, pairLivePhotos);
 }
 
+export function SetPairRawJpeg(pairRawJpeg: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2012361121, pairRawJpeg);
+}
+
 export function SetProxy(proxy: string): $CancellablePromise<void> {
     return $Call.ByID(3453012749, proxy);
 }
@@ -365,6 +373,10 @@ export function SetSkipIncompleteLivePhotos(skipIncompleteLivePhotos: boolean): 
 
 export function SetUpdateExistingPhotosToLive(updateExistingPhotosToLive: boolean): $CancellablePromise<void> {
     return $Call.ByID(3924507429, updateExistingPhotosToLive);
+}
+
+export function SetUpdateExistingPhotosToRawJpeg(updateExistingPhotosToRawJpeg: boolean): $CancellablePromise<void> {
+    return $Call.ByID(2678520637, updateExistingPhotosToRawJpeg);
 }
 
 export function SetUploadSpeedLimitKBps(v: number): $CancellablePromise<void> {
