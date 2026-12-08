@@ -14,6 +14,7 @@ import { tauriInvoke } from './tauri-compat/wails-runtime'
 import M3Button from './components/ui/M3Button.vue'
 import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
 import M3TextField from './components/ui/M3TextField.vue'
+import M3Slider from './components/ui/M3Slider.vue'
 import M3LoadingIndicator from './components/ui/M3LoadingIndicator.vue'
 import M3WavyProgress from './components/ui/M3WavyProgress.vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -159,6 +160,7 @@ async function handleConfirmReview() {
       if (albumTargetMode.value === 'auto') {
         await ConfigManager.SetAlbumName('')
         await ConfigManager.SetAlbumAutoMode(true)
+        await ConfigManager.SetAlbumFolderLevel(albumFolderLevel.value)
       } else if (albumTargetMode.value === 'custom') {
         await ConfigManager.SetAlbumName(customAlbumName.value)
         await ConfigManager.SetAlbumAutoMode(false)
@@ -249,6 +251,7 @@ async function initiateUpload(files: string[]) {
       if (albumTargetMode.value === 'auto') {
         await ConfigManager.SetAlbumName('')
         await ConfigManager.SetAlbumAutoMode(true)
+        await ConfigManager.SetAlbumFolderLevel(albumFolderLevel.value)
       } else if (albumTargetMode.value === 'custom') {
         await ConfigManager.SetAlbumName(customAlbumName.value)
         await ConfigManager.SetAlbumAutoMode(false)
@@ -381,6 +384,8 @@ const albumTargetMode = ref<AlbumTargetMode>('none')
 const customAlbumName = ref('')
 const showAlbumKeyHelp = ref(false)
 
+const albumFolderLevel = ref(0)
+
 const isInputAnAlbumKey = computed(() => {
   const trimmed = albumNameOrKey.value.trim()
   if (trimmed.startsWith('AF1Qip')) return true
@@ -434,6 +439,16 @@ function openAlbumPrompt() {
   }
   showAlbumInput.value = true
 }
+
+watch(showAlbumInput, async (isOpen) => {
+  if (!isOpen) return
+  try {
+    const cfg = await ConfigManager.GetSettings()
+    albumFolderLevel.value = cfg?.albumFolderLevel ?? 0
+  } catch {
+    // Ignore in test/mock environment
+  }
+})
 
 // Quality indicator state (Task 1)
 const qualityModeLabel = computed(() => {
@@ -1202,6 +1217,7 @@ const confirmAlbumUpload = async () => {
   } else if (albumTargetMode.value === 'auto') {
     await ConfigManager.SetAlbumName('')
     await ConfigManager.SetAlbumAutoMode(true)
+    await ConfigManager.SetAlbumFolderLevel(albumFolderLevel.value)
   } else {
     albumTargetMode.value = 'none'
     customAlbumName.value = ''
@@ -2924,6 +2940,32 @@ onUnmounted(() => {
                   {{ t('dialogs.album.namedAlbum') }}
                 </M3Button>
               </M3ButtonGroup>
+            </div>
+
+            <!-- Auto album folder depth -->
+            <div
+              v-if="albumTargetMode === 'auto'"
+              class="w-full flex flex-col gap-2.5 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-4 text-left"
+            >
+              <div class="flex items-center justify-between gap-3">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                  {{ t('settings.albumFolderLevel') }}
+                </span>
+                <span class="m3-label-large text-[var(--md-sys-color-primary)]">
+                  {{ albumFolderLevel }}
+                </span>
+              </div>
+              <M3Slider
+                v-model="albumFolderLevel"
+                :min="0"
+                :max="10"
+                :stops="false"
+                :labeled="false"
+                :aria-label="t('settings.albumFolderLevel')"
+              />
+              <p class="m3-body-medium text-[var(--md-sys-color-on-surface-variant)]">
+                {{ t('settings.albumFolderLevelSubtitle') }}
+              </p>
             </div>
 
             <div
