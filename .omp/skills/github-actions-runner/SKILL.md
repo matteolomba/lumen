@@ -57,10 +57,23 @@ Expand-Archive runner.zip -DestinationPath .
 .\config.cmd --url https://github.com/<owner>/<repo> --token <TOKEN> `
   --name <host>-win-<repo> --work _work --unattended
 .\run.cmd
-# optional service (run as admin):
-.\svc.cmd install
-.\svc.cmd start
 ```
+
+There is no `svc.cmd` on Windows. The service is configured during
+registration (in an elevated terminal) with `--runasservice`:
+
+```powershell
+.\config.cmd --url https://github.com/<owner>/<repo> --token <TOKEN> `
+  --name <host>-win-<repo> --work _work --runasservice `
+  --windowslogonaccount "$env:USERNAME"
+```
+
+- The default service account is `NetworkService`; it does not see your user
+  PATH (`cargo`, `node`, `pwsh`), so pass `--windowslogonaccount` for a build
+  runner (a password prompt follows) or install the tools machine-wide.
+- An already-configured runner refuses to reconfigure: run
+  `.\config.cmd remove --token <REMOVE_TOKEN>` first, then reconfigure.
+- `run.cmd` as your user is the simplest alternative to the service.
 
 Use the Windows x64 runner for `[self-hosted, windows, x64]` jobs. Do not use
 the ARM64 runner unless the machine is ARM64.
