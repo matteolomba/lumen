@@ -8,9 +8,9 @@ on:
         required: false
         default: ""
       build_windows:
-        description: "Also build Windows x64 artifacts (needs a self-hosted Windows runner)"
+        description: "Also build Windows x64 artifacts on the self-hosted Windows runner"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -136,8 +136,12 @@ jobs:
         env:
           EXTRA_DEPS: ${{ matrix.extra_deps }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev protobuf-compiler $EXTRA_DEPS
+          if ! pkg-config --exists webkit2gtk-4.1; then
+            sudo apt-get update
+            sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev protobuf-compiler $EXTRA_DEPS
+          else
+            echo "Linux build dependencies already installed"
+          fi
 
       - name: Install Frontend Dependencies
         run: npm ci --prefix frontend --engine-strict=false
