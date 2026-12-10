@@ -222,7 +222,7 @@ jobs:
   build-windows-x64:
     name: Build Windows (x64)
     needs: [get-version, test]
-    if: ${{ inputs.build_windows }}
+    if: ${{ github.event_name == 'push' || inputs.build_windows }}
     runs-on: [self-hosted, windows, x64]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
