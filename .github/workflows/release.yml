@@ -237,9 +237,16 @@ jobs:
           rustup default stable
 
       - name: Install Protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:LOCALAPPDATA\Microsoft\WinGet\Links;$env:PATH"
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+            $exe = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Filter protoc.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { throw "protoc not found: winget install Google.Protobuf" }
+            $env:PATH = "$($exe.DirectoryName);$env:PATH"
+          }
+          (Split-Path (Get-Command protoc).Source) | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+          protoc --version
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
